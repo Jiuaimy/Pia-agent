@@ -481,3 +481,44 @@ def test_search_stream_yields_partial_hits_before_slow_query_and_registry(monkey
     assert snapshots[-1]["done"] and len(snapshots[-1]["items"]) == 12
     assert all(row["publication_status"] == "verified" for row in snapshots[-1]["items"])
     assert snapshots[-1]["next_page"] == 2
+
+
+def test_stream_year_filter_applies_before_and_after_verification(monkeypatch):
+    def search(*_):
+        return [
+            {"title": f"Paper {i}", "authors": ["Alice Author"], "year": year,
+             "doi": None, "venue": "", "source": "OpenAlex", "index_id": str(i)}
+            for i, year in enumerate([2020, None, 2024, 2025])
+        ], "OpenAlex", 4, False
+
+    def verify(rows):
+        for row in rows:
+            row.update(publication_status="unverified", identity_title=sources.normalize(row["title"]))
+            if row["index_id"] == "3":
+                row.update(year=2021, publication_status="verified")
+            row["merge_keys"] = publications.identity_keys(row)
+        return rows
+
+    monkeypatch.setattr(discovery, "index_search", search)
+    monkeypatch.setattr(discovery, "verified_batch", verify)
+    states = [data for event, data in discovery.stream_discovery(["test"], 2023, 2025) if event == "results"]
+    assert {row["index_id"] for row in states[1]["items"]} == {"2", "3"}
+    assert {row["index_id"] for row in states[-1]["items"]} == {"2"}
+    assert all(2023 <= row["year"] <= 2025 for state in states for row in state["items"])
+
+
+def test_stream_verification_failure_keeps_results_and_reports_warning(monkeypatch):
+    def search(*_):
+        return [{"title": "Paper", "authors": ["Alice Author"], "year": 2024,
+                 "doi": None, "venue": "", "source": "OpenAlex", "index_id": "1"}], "OpenAlex", 1, False
+
+    def fail(_):
+        raise ValueError("Malformed provider response")
+
+    monkeypatch.setattr(discovery, "index_search", search)
+    monkeypatch.setattr(discovery, "verified_batch", fail)
+    states = [data for event, data in discovery.stream_discovery(["test"]) if event == "results"]
+    assert states[0]["warnings"] == []
+    assert states[-1]["done"] and len(states[-1]["warnings"]) == 1
+    assert states[-1]["items"][0]["publication_status"] == "unverified"
+    assert states[-1]["items"][0]["doi"] is None

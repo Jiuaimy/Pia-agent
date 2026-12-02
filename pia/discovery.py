@@ -65,14 +65,16 @@ def stream_discovery(queries, since=None, until=None, source="openalex", order="
     def snapshot(done=False):
         visible = [
             row for row in rows.values()
-            if row["publication_status"] != "verified"
-            or ((since is None or row["year"] >= since) and (until is None or row["year"] <= until))
+            if (since is None and until is None)
+            or (isinstance(row.get("year"), int)
+                and (since is None or row["year"] >= since)
+                and (until is None or row["year"] <= until))
         ]
         return {
             "items": sort_candidates(merge_results(visible), order),
             "upstream_counts": [counts[i] for i in sorted(counts)],
             "next_page": page + 1 if next_page and page < 500 else None,
-            "done": done, "warnings": errors,
+            "done": done, "warnings": list(errors),
         }
 
     try:
@@ -95,6 +97,10 @@ def stream_discovery(queries, since=None, until=None, source="openalex", order="
                     if stage == "search":
                         errors.append(f"检索式 {queries[i]} 请求失败，可重试。")
                         counts[i] = {"query": queries[i], "source": "Google Scholar" if source == "scholar" else "OpenAlex", "total": None}
+                    else:
+                        message = "部分候选的书目核验请求失败，已保留检索信息，可重新搜索重试。"
+                        if message not in errors:
+                            errors.append(message)
                     yield "results", snapshot()
                     continue
                 if stage == "search":
