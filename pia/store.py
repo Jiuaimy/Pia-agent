@@ -43,6 +43,12 @@ def initialize():
                 section TEXT NOT NULL,
                 text TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS reading_notes (
+                paper_id TEXT PRIMARY KEY REFERENCES papers(id),
+                text TEXT NOT NULL,
+                page INTEGER,
+                updated TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
             CREATE INDEX IF NOT EXISTS evidence_paper ON evidence(paper_id, page);
             CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(terms, tokenize='unicode61');
             CREATE TABLE IF NOT EXISTS jobs (

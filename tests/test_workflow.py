@@ -522,3 +522,25 @@ def test_stream_verification_failure_keeps_results_and_reports_warning(monkeypat
     assert states[-1]["done"] and len(states[-1]["warnings"]) == 1
     assert states[-1]["items"][0]["publication_status"] == "unverified"
     assert states[-1]["items"][0]["doi"] is None
+
+
+def test_reading_notes_persist_validate_pages_and_export(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "DATA", tmp_path)
+    with TestClient(app.app, base_url="http://127.0.0.1") as client:
+        paper = library.insert_paper(make_pdf("Notes study"), "notes.pdf")
+        url = f"/api/papers/{paper['id']}/notes"
+        assert client.get(url).json()["text"] == ""
+        note = {"text": "## Method\n\n$\\epsilon = 1$\n中文笔记", "page": 2}
+        assert client.put(url, json=note).status_code == 200
+        assert client.get(url).json()["text"] == note["text"]
+        for page in [0, 3]:
+            assert client.put(url, json={**note, "page": page}).status_code == 422
+        assert client.get(url).json()["page"] == 2
+        exported = client.get(url + ".md")
+        assert exported.status_code == 200 and note["text"] in exported.text
+        assert "PDF 第 2 页" in exported.text
+        other = library.insert_paper(make_pdf("Other study"), "other.pdf")
+        assert client.get(f"/api/papers/{other['id']}/notes").json()["text"] == ""
+        assert client.get('/api/papers/' + '0' * 32 + '/notes').status_code == 404
+        assert client.put(url, json={"text": "", "page": None}).status_code == 200
+        assert client.get(url).json()["text"] == ""

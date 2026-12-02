@@ -60,6 +60,13 @@ class CandidateIdentity(BaseModel):
     authors: list[Annotated[str, StringConstraints(max_length=300)]] = Field(default_factory=list, max_length=150)
 
 
+class ReadingNote(BaseModel):
+    text: str = Field(max_length=50000)
+    page: int | None = Field(default=None, ge=1)
+
+
+
+
 @asynccontextmanager
 async def lifespan(_app):
     initialize()
@@ -112,6 +119,41 @@ def status():
 @app.get("/api/papers")
 def papers():
     return list_papers()
+
+
+@app.get("/api/papers/{paper_id}/notes")
+def reading_note(paper_id: PaperId):
+    if get_paper(paper_id) is None:
+        raise HTTPException(404, "论文不存在。")
+    with database() as conn:
+        row = conn.execute("SELECT text, page, updated FROM reading_notes WHERE paper_id=?", (paper_id,)).fetchone()
+    return dict(row) if row else {"text": "", "page": None, "updated": None}
+
+
+@app.put("/api/papers/{paper_id}/notes")
+def save_reading_note(paper_id: PaperId, note: ReadingNote):
+    paper = get_paper(paper_id)
+    if paper is None:
+        raise HTTPException(404, "论文不存在。")
+    if note.page is not None and note.page > paper["pages"]:
+        raise HTTPException(422, "页码超出这份 PDF 的页数。")
+    with database() as conn:
+        conn.execute("""INSERT INTO reading_notes(paper_id, text, page) VALUES (?, ?, ?)
+            ON CONFLICT(paper_id) DO UPDATE SET text=excluded.text, page=excluded.page,
+            updated=CURRENT_TIMESTAMP""", (paper_id, note.text, note.page))
+    return reading_note(paper_id)
+
+
+@app.get("/api/papers/{paper_id}/notes.md")
+def export_reading_note(paper_id: PaperId):
+    note = reading_note(paper_id)
+    paper = get_paper(paper_id)
+    title = paper["title"].replace("\n", " ").replace("\r", " ")
+    location = f"PDF 第 {note['page']} 页" if note["page"] else "全文笔记"
+    content = f"# {title}\n\n{location}\n\n{note['text']}\n"
+    return Response(content, media_type="text/markdown; charset=utf-8", headers={
+        "Content-Disposition": 'attachment; filename="reading-notes.md"',
+    })
 
 
 @app.post("/api/papers/upload")

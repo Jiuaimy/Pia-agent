@@ -571,6 +571,51 @@ function Library({ papers, refresh, modelEnabled, onEvidence }) {
   </>;
 }
 
+function ReadingNotes({ paper }) {
+  const [note, setNote] = useState(null);
+  const [saved, setSaved] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    api(`/papers/${paper.id}/notes`).then((data) => {
+      if (active) { setNote(data); setSaved(data); }
+    }).catch((e) => active && setError(e.message));
+    return () => { active = false; };
+  }, [paper.id]);
+  const dirty = note && (note.text !== saved?.text || note.page !== saved?.page);
+  useEffect(() => {
+    const warn = (event) => { event.preventDefault(); event.returnValue = ""; };
+    if (dirty) window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+  async function save(event) {
+    event.preventDefault(); setBusy(true); setError("");
+    try {
+      const data = await api(`/papers/${paper.id}/notes`, { ...send({ text: note.text, page: note.page }), method: "PUT" });
+      setSaved(data); setNote(data);
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  }
+  return <section className="question">
+    <h3>阅读笔记</h3>
+    <p className="muted small">笔记对应当前 PDF 版本，支持 Markdown 和 LaTeX。切换论文或版本前请先保存。</p>
+    <ErrorText error={error} />
+    {note && <form onSubmit={save}>
+      <fieldset disabled={busy} style={{ border: 0, padding: 0 }}>
+        <label className="field">关联 PDF 页码（选填）<input type="number" min={1} max={paper.pages}
+          value={note.page ?? ""} onChange={(e) => setNote({ ...note, page: e.target.value ? Number(e.target.value) : null })} /></label>
+        <label className="field">笔记内容<textarea rows={8} maxLength={50000} value={note.text}
+          placeholder="记录方法、疑问和实验启发……" onChange={(e) => setNote({ ...note, text: e.target.value })} /></label>
+        <button className="button primary" disabled={!dirty} type="submit">{busy ? "保存中…" : "保存笔记"}</button>
+      </fieldset>
+      <p className="muted small" role="status">{dirty ? "有未保存的修改" : saved?.updated ? "笔记已保存" : "尚未记录笔记"}</p>
+    </form>}
+    {saved?.updated && <a className="button secondary" href={`/api/papers/${paper.id}/notes.md`} download>导出已保存笔记</a>}
+    {note?.page && <a className="button secondary" href={pdfUrl(paper.id, note.page)} {...external}>查看关联页</a>}
+  </section>;
+}
+
 function PaperReader({ paper, versions, onVersion, modelEnabled, onEvidence }) {
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState(null);
@@ -606,6 +651,9 @@ function PaperReader({ paper, versions, onVersion, modelEnabled, onEvidence }) {
         {section.title}<span>第 {section.page} 页</span>
       </a>)}</div>
     </details>}
+    <iframe className="paper-pdf" title={`论文全文：${paper.title}`} src={pdfUrl(paper.id)} />
+    <p className="muted small">若浏览器无法显示 PDF，可使用上方“阅读 PDF”打开。下方问答仅使用当前论文的原文证据。</p>
+    <ReadingNotes key={paper.id} paper={paper} />
     <form className="question" onSubmit={ask}>
       <label htmlFor="question">向这篇论文提问</label>
       <input id="question" value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="如 privacy budget allocation" minLength={2} maxLength={600} required />
