@@ -11,7 +11,7 @@ from fastapi import HTTPException, Response
 _slots = BoundedSemaphore(2)
 
 
-def compile_preview(source):
+def compile_preview(source, bibliography=""):
     compiler = shutil.which('tectonic')
     if not compiler:
         raise HTTPException(503, '预览需要 Tectonic。安装后请重启本地服务。')
@@ -20,6 +20,7 @@ def compile_preview(source):
     try:
         with TemporaryDirectory(prefix='pia-latex-') as temp:
             root = Path(temp)
+            (root / 'references.bib').write_text(bibliography, encoding='utf-8')
             (root / 'main.tex').write_text(source, encoding='utf-8')
             env = {k: v for k, v in os.environ.items() if k.upper() in {
                 'PATH', 'SYSTEMROOT', 'WINDIR', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',

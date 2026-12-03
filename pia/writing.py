@@ -1,6 +1,11 @@
 """Writing projects retain source links and revision history."""
 import json
+from io import BytesIO
+from zipfile import ZipFile, ZIP_DEFLATED
+from fastapi.responses import Response
+from .bibliography import bibliography
 from uuid import uuid4
+from typing import Literal
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from . import store
@@ -11,6 +16,7 @@ router = APIRouter(prefix="/api/writing")
 
 class ProjectInput(BaseModel):
     title: str = Field(min_length=2, max_length=300)
+    outline: Literal["general", "empirical", "blank"] = "empirical"
     paper_ids: list[str] = Field(default_factory=list, max_length=30)
 
 
@@ -36,6 +42,10 @@ def create_project(data: ProjectInput):
     identifier = uuid4().hex
     content = '\n\n'.join([f'# {title}', '## 研究问题\n\n<!-- 填写自己的研究目标 -->',
         '## 引言', '## 相关工作', '## 方法', '## 实验\n\n<!-- 填写真实实验设置和结果 -->', '## 结论']) + '\n'
+    if data.outline == "general":
+        content = f"# {title}\n\n## 研究问题\n\n## 背景与文献\n\n## 材料与分析\n\n## 讨论\n\n## 结论\n"
+    elif data.outline == "blank":
+        content = f"# {title}\n"
     with store.database() as conn:
         conn.execute('INSERT INTO writing_projects(id,title,paper_ids,content) VALUES(?,?,?,?)',
                      (identifier,title,json.dumps(list(dict.fromkeys(data.paper_ids))),content))
@@ -146,5 +156,16 @@ class PreviewInput(BaseModel):
 
 @router.post('/{identifier}/latex/preview')
 def preview_latex(identifier: str, data: PreviewInput):
-    latex_source(identifier)
-    return compile_preview(data.content)
+    return compile_preview(data.content, bibliography(project(identifier)["sources"]))
+
+
+@router.post('/{identifier}/latex/export')
+def export_project(identifier: str, data: PreviewInput):
+    bib = bibliography(project(identifier)['sources'])
+    buffer = BytesIO()
+    with ZipFile(buffer, 'w', ZIP_DEFLATED) as archive:
+        archive.writestr('main.tex', data.content)
+        archive.writestr('references.bib', bib)
+    return Response(buffer.getvalue(), media_type='application/zip', headers={
+        'Content-Disposition': 'attachment; filename="manuscript.zip"',
+    })

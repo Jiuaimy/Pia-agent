@@ -35,6 +35,21 @@ DIMENSIONS = {
     "局限与未来工作": ("limitation limitations future work near future drawback constrained",
                        ("limitation", "discussion", "conclusion"), r"limitation|in (?:the )?(?:near )?future|future work"),
 }
+def report_dimensions(request):
+    text = " ".join(filter(None, [request.get("topic"), request.get("keywords")]))
+    empirical = re.search(r"实验|实证|评估|数据集|基线|指标|\b(?:experiment\w*|empirical|benchmark\w*|metrics?|datasets?|baselines?)\b", text, re.I)
+    privacy = re.search(r"隐私|差分保护|\b(?:privacy|private|ldp)\b", text, re.I)
+    dimensions = {name: spec for name, spec in DIMENSIONS.items()
+                  if (name != "隐私与理论" or privacy)
+                  and (name not in {"实验结果", "基线", "评价指标", "数据集"} or empirical)}
+    dimensions["主要发现与论点"] = (
+        "findings results conclusion argument argues evidence findings suggest shows 发现 认为 结果表明",
+        ("results", "discussion", "conclusion", "abstract"),
+        r"we (?:find|found|show|argue)|(?:results|findings) (?:suggest|show|indicate)|本文认为|研究发现|结果表明",
+    )
+    return dimensions
+
+
 STAGES = {
     "plan": "任务规划", "search": "文献检索", "read": "全文导入",
     "analyze": "跨论文分析", "review": "证据核验", "write": "报告生成",
@@ -213,14 +228,14 @@ def plan(state):
     topic = request["topic"]
     keyword = request.get("keywords") or topic
     queries = discovery_queries(keyword)
-    if queries == [keyword] and not request.get("keywords") and "轨迹" in topic:
+    if queries == [keyword] and not request.get("keywords") and "轨迹" in topic and re.search(r"隐私|差分|\bldp\b", topic, re.I):
         if "发布" in topic:
             task = "局部差分隐私轨迹发布" if "局部差分隐私" in topic or "ldp" in topic.lower() else "轨迹发布"
             queries = discovery_queries(task)
         elif "隐私" in topic or "ldp" in topic.lower():
             queries = ["locally differentially private trajectory collection" if "收集" in topic
                        else "locally differentially private trajectory synthesis"]
-    result = {"queries": queries, "focus": list(DIMENSIONS)}
+    result = {"queries": queries, "focus": list(report_dimensions(request))}
     if request.get("use_model"):
         generated = ask_model(
             ModelPlan,
@@ -278,7 +293,7 @@ def read(state):
 
 def analyze(state):
     matrix, evidence = [], {}
-    for dimension, (query, sections, signal) in DIMENSIONS.items():
+    for dimension, (query, sections, signal) in report_dimensions(state["request"]).items():
         cells = []
         for paper in state["papers"]:
             rows = retrieve(query, paper["id"], limit=12, sections=sections)

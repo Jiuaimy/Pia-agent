@@ -447,7 +447,7 @@ function Research({ papers, jobs, refresh, modelEnabled, scholarEnabled, onEvide
         <form onSubmit={submit}>
           <label htmlFor="topic">研究问题</label>
           <textarea id="topic" value={topic} onChange={(event) => setTopic(event.target.value)} minLength={2} maxLength={600}
-            placeholder="例如，比较局部差分隐私下的轨迹合成方法，关注各方法的隐私模型与实验指标。" required />
+            placeholder="输入想研究的问题，或说明希望比较哪些论文、关注哪些差异。" required />
           <div className="field">
             <div className="field-label">论文来源</div>
             <div className="segmented" role="group" aria-label="论文来源">
@@ -456,7 +456,7 @@ function Research({ papers, jobs, refresh, modelEnabled, scholarEnabled, onEvide
             </div>
           </div>
           {mode === "discover" ? <><div className="filters">
-            <label>检索关键词 <small>选填</small><input value={keywords} maxLength={240} onChange={(e) => setKeywords(e.target.value)} placeholder="如 trajectory synthesis" /></label>
+            <label>检索关键词 <small>选填</small><input value={keywords} maxLength={240} onChange={(e) => setKeywords(e.target.value)} placeholder="输入主题词、术语或英文关键词" /></label>
             <label>起始年<input type="number" min="1800" max="2100" value={since} onChange={(e) => setSince(e.target.value)} placeholder="不限" /></label>
             <label>结束年<input type="number" min="1800" max="2100" value={until} onChange={(e) => setUntil(e.target.value)} placeholder="不限" /></label>
           </div><div className="search-options">
@@ -758,7 +758,7 @@ function PaperReader({ paper, versions, onVersion, onClose, modelEnabled, onEvid
     </article>)}</div>
     <form className="question" onSubmit={ask}>
       <label htmlFor="question">向这篇论文提问</label>
-      <input id="question" value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="如 privacy budget allocation" minLength={2} maxLength={600} required />
+      <input id="question" value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="输入想在原文中查找的概念" minLength={2} maxLength={600} required />
       {modelEnabled && <label className="check-row"><input type="checkbox" checked={useModel} onChange={(e) => setUseModel(e.target.checked)} /> 使用模型回答</label>}
       <button className="button primary" disabled={busy || !chatReady}>{busy ? <LoaderCircle className="spin" size={16} /> : <Search size={16} />} {busy ? "正在回答…" : useModel ? "发送" : "查找证据"}</button>
     </form>
@@ -833,7 +833,7 @@ function Discovery({ papers, refresh, scholarEnabled }) {
     </div>
     <section className="card discovery-card">
       <form className="search-box" onSubmit={search}>
-        <Search size={20} /><input aria-label="检索主题或标题" value={query} onChange={(e) => setQuery(e.target.value)} required minLength={2} maxLength={240} placeholder="如 locally differentially private trajectory synthesis" />
+        <Search size={20} /><input aria-label="检索主题或标题" value={query} onChange={(e) => setQuery(e.target.value)} required minLength={2} maxLength={240} placeholder="输入研究主题、关键词或论文标题" />
         <button className="button primary" disabled={!!busy && !["search", "more"].includes(busy)}>
           {["search", "more"].includes(busy) ? "重新搜索" : "搜索"}
         </button>

@@ -11,9 +11,10 @@ export function makeSource(draft, title) {
     const heading = /^(#{1,6})\s+(.+)$/.exec(line);
     if (heading) return `\\${['section','section','subsection','subsubsection','paragraph','subparagraph'][heading[1].length-1]}{${prose(heading[2])}}`;
     if (line.startsWith('> ')) return `\\begin{quote}${prose(line.slice(2))}\\end{quote}`;
-    return prose(line);
+    return prose(line).replace(/\[@(pia[a-f0-9]{32})\]/g, (_, key) => `\\cite{${key}}`);
   }).join('\n');
-  return `\\documentclass[UTF8]{ctexart}\n\\usepackage{amsmath,amssymb}\n\\title{${prose(title)}}\n\\author{}\n\\date{}\n\\begin{document}\n\\maketitle\n${body}\n\\end{document}\n`;
+  const references = body.includes('\\cite{') ? '\\bibliographystyle{plain}\n\\bibliography{references}\n' : '';
+  return `\\documentclass[UTF8]{ctexart}\n\\usepackage{amsmath,amssymb}\n\\title{${prose(title)}}\n\\author{}\n\\date{}\n\\begin{document}\n\\maketitle\n${body}\n${references}\\end{document}\n`;
 }
 
 export default function LatexEditor({ project, draft, api, send }) {
@@ -56,6 +57,24 @@ export default function LatexEditor({ project, draft, api, send }) {
     setBusy(true); setError('');
     try { await action(); } catch (e) { setError(e.message); } finally { setBusy(false); }
   }
+  async function exportProject() {
+    const response = await fetch(`/api${url}/export`, { ...send({content: source}) });
+    if (!response.ok) throw new Error('无法导出写作工程，请重试。');
+    const href = URL.createObjectURL(await response.blob());
+    const link = window.document.createElement('a');
+    link.href = href; link.download = `${project.title}.zip`; link.click();
+    setTimeout(() => URL.revokeObjectURL(href), 1000);
+  }
+  function cite(id) {
+    const editor = window.document.querySelector('.tex-panes textarea');
+    const citation = `\\cite{pia${id}}`;
+    const offset = editor.selectionStart;
+    let next = source.slice(0, offset) + citation + source.slice(editor.selectionEnd);
+    if (!next.includes('\\bibliography{') && !next.includes('\\printbibliography')) {
+      next = next.replace('\\end{document}', '\\bibliographystyle{plain}\n\\bibliography{references}\n\\end{document}');
+    }
+    edit(next); requestAnimationFrame(() => { editor.focus(); editor.setSelectionRange(offset+citation.length, offset+citation.length); });
+  }
   function exportFile() {
     const href = URL.createObjectURL(new Blob([source], {type:'text/plain;charset=utf-8'}));
     const link = window.document.createElement('a'); link.href=href; link.download='main.tex'; link.click();
@@ -64,6 +83,7 @@ export default function LatexEditor({ project, draft, api, send }) {
   return <section className="card latex-workspace"><h2>LaTeX 源稿</h2>{error && <p role="alert">{error}</p>}
     {!document ? <button className="button secondary" disabled={busy} onClick={() => run(openSource)}>打开源稿</button> : <><p className="muted small">{document.content === source ? `已保存 · 版本 ${document.revision}` : protectedDraft ? '草稿已保存在本机' : '尚未保存为版本'} · XeLaTeX</p>
       {copies.length > 0 && <details open={copies.length > 1 || copies[0].revision !== document.revision}><summary>恢复本机草稿（{copies.length}）</summary>{copies.map(copy => <p key={copy.key}><button type="button" onClick={() => edit(copy.content)}>载入 {new Date(copy.time).toLocaleString()} 的草稿</button> · 基于版本 {copy.revision}</p>)}</details>}
+      {project.sources.length > 0 && <label className="field">插入参考文献<select value="" onChange={e => e.target.value && cite(e.target.value)}><option value="">选择论文，在光标处引用</option>{project.sources.map(({paper}) => <option key={paper.id} value={paper.id}>{paper.title}</option>)}</select></label>}
       <div className={`tex-panes ${preview ? "with-preview" : ""}`}><textarea aria-label="LaTeX 源稿" spellCheck={false} value={source} maxLength={500000} disabled={busy} onChange={e => edit(e.target.value)} />{preview && <div><p>{preview.source === source ? "当前源稿的 PDF" : "源稿已更改，请重新编译"}</p><iframe title="编译预览" src={preview.href} /></div>}</div>
       <div className="selection-actions"><button disabled={busy || source === document.content} onClick={() => run(async () => {
         const result = await api(url,{...send({content:source,revision:document.revision}),method:'PUT'}); setDocument({...result,content:source});
@@ -73,6 +93,6 @@ export default function LatexEditor({ project, draft, api, send }) {
           if (current?.content === source && current.time === copy.time) localStorage.removeItem(copy.key);
         }
         setCopies(copies.filter(copy => copy.content !== source)); setProtectedDraft(false);
-      })}>保存源稿</button><button disabled={busy} onClick={() => run(compile)}>编译预览</button><button onClick={exportFile}>导出 main.tex</button></div></>}
+      })}>保存源稿</button><button disabled={busy} onClick={() => run(compile)}>编译预览</button><button onClick={exportFile}>导出 main.tex</button><button disabled={busy} onClick={() => run(exportProject)}>导出工程 ZIP（含参考文献）</button></div></>}
   </section>;
 }

@@ -645,3 +645,38 @@ def test_change_project_sources_keeps_draft_and_notes(tmp_path, monkeypatch):
             assert result['paper_ids'] == ([paper['id']] if included else [])
             assert result['content'] == project['content'] and result['revision'] == 0
         assert store.get_paper(paper['id'])
+
+def test_report_dimensions_follow_topic():
+    request = {"topic": "古代城市空间的演变轨迹及档案发布史"}
+    plan = research.plan({"request": request})["plan"]
+    assert plan["queries"] == [request["topic"]]
+    assert "主要发现与论点" in plan["focus"]
+    assert "隐私与理论" not in plan["focus"] and "基线" not in plan["focus"]
+    assert "评价指标" in research.report_dimensions({"topic": "康复训练的实证评估"})
+
+
+def test_interdisciplinary_writing_export(tmp_path, monkeypatch):
+    from io import BytesIO
+    from zipfile import ZipFile
+
+    monkeypatch.setattr(store, "DATA", tmp_path)
+    with TestClient(app.app, base_url="http://127.0.0.1") as client:
+        title = "Archives & Urban Memory"
+        paper = library.insert_paper(make_pdf(title), "history.pdf", metadata={
+            "title": title, "authors": ["Ada Smith", "Bo Chen"], "year": 2024,
+            "venue": "History Studies", "venue_kind": "journal",
+        })
+        project = client.post("/api/writing", json={
+            "title": "City archives", "outline": "general", "paper_ids": [paper["id"]],
+        }).json()
+        assert "材料与分析" in project["content"]
+        key = "pia" + paper["id"]
+        tex = r"\documentclass{article}\begin{document}See \cite{" + key + r"}.\bibliographystyle{plain}\bibliography{references}\end{document}"
+        path = "/api/writing/" + project["id"] + "/latex"
+        response = client.post(path + "/export", json={"content": tex})
+        assert response.status_code == 200
+        with ZipFile(BytesIO(response.content)) as archive:
+            assert archive.read("main.tex").decode() == tex
+            bib = archive.read("references.bib").decode()
+            assert "@article{" + key in bib and r"Archives \& Urban Memory" in bib
+            assert "Ada Smith and Bo Chen" in bib
