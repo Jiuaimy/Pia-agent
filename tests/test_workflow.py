@@ -632,3 +632,16 @@ def test_writing_projects_collect_notes_and_prevent_lost_updates(tmp_path, monke
         assert client.get(url).json()['content'] == '# My draft'
         assert client.get(url+'/revisions/0').json()['content'] == project['content']
         assert len(client.get(url+'/revisions').json()) == 2
+
+
+def test_change_project_sources_keeps_draft_and_notes(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, 'DATA', tmp_path)
+    with TestClient(app.app, base_url='http://127.0.0.1') as client:
+        paper = library.insert_paper(make_pdf('Added later'), 'later.pdf')
+        project = client.post('/api/writing', json={'title':'Existing draft'}).json()
+        url = '/api/writing/' + project['id'] + '/sources/' + paper['id']
+        for included in [True, True, False]:
+            result = client.put(url, json={'included':included}).json()
+            assert result['paper_ids'] == ([paper['id']] if included else [])
+            assert result['content'] == project['content'] and result['revision'] == 0
+        assert store.get_paper(paper['id'])

@@ -62,6 +62,31 @@ def project(identifier: str):
     return result
 
 
+class SourceChange(BaseModel):
+    included: bool
+
+
+@router.put('/{identifier}/sources/{paper_id}')
+def change_source(identifier: str, paper_id: str, change: SourceChange):
+    with store.database() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        row = conn.execute('SELECT paper_ids FROM writing_projects WHERE id=?', (identifier,)).fetchone()
+        if not row:
+            raise HTTPException(404, '项目不存在。')
+        ids = json.loads(row['paper_ids'])
+        if change.included and paper_id not in ids:
+            if not conn.execute('SELECT 1 FROM papers WHERE id=?', (paper_id,)).fetchone():
+                raise HTTPException(404, '馆藏中找不到这篇论文。')
+            if len(ids) >= 30:
+                raise HTTPException(422, '每个项目最多关联 30 篇论文。')
+            ids.append(paper_id)
+        if not change.included and paper_id in ids:
+            ids.remove(paper_id)
+        conn.execute('UPDATE writing_projects SET paper_ids=?,updated=CURRENT_TIMESTAMP WHERE id=?',
+                     (json.dumps(ids), identifier))
+    return project(identifier)
+
+
 @router.put('/{identifier}')
 def save_draft(identifier: str, data: DraftInput):
     with store.database() as conn:

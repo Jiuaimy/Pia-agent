@@ -22,6 +22,29 @@ export default function LatexEditor({ project, draft, api, send }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [preview, setPreview] = useState(null);
+  const prefix = `pia-latex-draft:${project.id}:`;
+  const [draftKey] = useState(() => prefix + crypto.randomUUID());
+  const [copies, setCopies] = useState([]);
+  const [protectedDraft, setProtectedDraft] = useState(false);
+  function edit(value, revision = document.revision) {
+    setSource(value);
+    try {
+      localStorage.setItem(draftKey, JSON.stringify({content:value, revision, time:Date.now()}));
+      setProtectedDraft(true);
+    } catch { setProtectedDraft(false); setError('本机草稿空间不足。离开前请保存源稿或导出文件。'); }
+  }
+  async function openSource() {
+    const item = await api(url);
+    setDocument(item);
+    setSource(item.content ?? makeSource(draft, project.title));
+    const entries = Object.keys(localStorage).filter(key => key.startsWith(prefix)).flatMap(key => {
+      try { return [{key, ...JSON.parse(localStorage.getItem(key))}]; } catch { return []; }
+    }).filter(copy => typeof copy.content === 'string' && copy.content !== item.content).sort((a,b) => b.time-a.time);
+    if (entries.length === 1 && entries[0].revision === item.revision) {
+      setSource(entries[0].content); setProtectedDraft(true);
+    }
+    setCopies(entries);
+  }
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview.href); }, [preview]);
   async function compile() {
     const response = await fetch(`/api${url}/preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: source }) });
@@ -39,12 +62,17 @@ export default function LatexEditor({ project, draft, api, send }) {
     setTimeout(() => URL.revokeObjectURL(href), 1000);
   }
   return <section className="card latex-workspace"><h2>LaTeX 源稿</h2>{error && <p role="alert">{error}</p>}
-    {!document ? <button className="button secondary" disabled={busy} onClick={() => run(async () => {
-      const item = await api(url); setSource(item.content ?? makeSource(draft, project.title)); setDocument(item);
-    })}>打开源稿</button> : <><p className="muted small">{document.content === source ? `已保存 · 版本 ${document.revision}` : '源稿有未保存的修改'} · XeLaTeX</p>
-      <div className={`tex-panes ${preview ? "with-preview" : ""}`}><textarea aria-label="LaTeX 源稿" spellCheck={false} value={source} maxLength={500000} disabled={busy} onChange={e => setSource(e.target.value)} />{preview && <div><p>{preview.source === source ? "当前源稿的 PDF" : "源稿已更改，请重新编译"}</p><iframe title="编译预览" src={preview.href} /></div>}</div>
+    {!document ? <button className="button secondary" disabled={busy} onClick={() => run(openSource)}>打开源稿</button> : <><p className="muted small">{document.content === source ? `已保存 · 版本 ${document.revision}` : protectedDraft ? '草稿已保存在本机' : '尚未保存为版本'} · XeLaTeX</p>
+      {copies.length > 0 && <details open={copies.length > 1 || copies[0].revision !== document.revision}><summary>恢复本机草稿（{copies.length}）</summary>{copies.map(copy => <p key={copy.key}><button type="button" onClick={() => edit(copy.content)}>载入 {new Date(copy.time).toLocaleString()} 的草稿</button> · 基于版本 {copy.revision}</p>)}</details>}
+      <div className={`tex-panes ${preview ? "with-preview" : ""}`}><textarea aria-label="LaTeX 源稿" spellCheck={false} value={source} maxLength={500000} disabled={busy} onChange={e => edit(e.target.value)} />{preview && <div><p>{preview.source === source ? "当前源稿的 PDF" : "源稿已更改，请重新编译"}</p><iframe title="编译预览" src={preview.href} /></div>}</div>
       <div className="selection-actions"><button disabled={busy || source === document.content} onClick={() => run(async () => {
         const result = await api(url,{...send({content:source,revision:document.revision}),method:'PUT'}); setDocument({...result,content:source});
+        localStorage.removeItem(draftKey);
+        for (const copy of copies) {
+          const current = JSON.parse(localStorage.getItem(copy.key) || 'null');
+          if (current?.content === source && current.time === copy.time) localStorage.removeItem(copy.key);
+        }
+        setCopies(copies.filter(copy => copy.content !== source)); setProtectedDraft(false);
       })}>保存源稿</button><button disabled={busy} onClick={() => run(compile)}>编译预览</button><button onClick={exportFile}>导出 main.tex</button></div></>}
   </section>;
 }
