@@ -6,6 +6,9 @@ import {
   LoaderCircle, PanelTop, Play, Search, Upload, X,
 } from "lucide-react";
 import "./style.css";
+const PdfSurface = React.lazy(() => import("./PdfSurface"));
+import Writing from "./Writing";
+import ModelSettings from "./ModelSettings";
 
 const stages = [
   ["plan", "任务规划"], ["search", "文献检索"], ["read", "全文导入"],
@@ -516,7 +519,14 @@ function Research({ papers, jobs, refresh, modelEnabled, scholarEnabled, onEvide
 }
 
 function Library({ papers, refresh, modelEnabled, onEvidence }) {
-  const [picked, setPicked] = useState(null);
+  const readPaperRoute = () => window.location.hash.match(/^#library\/([a-f0-9]{32})$/)?.[1] || null;
+  const [picked, updatePicked] = useState(readPaperRoute);
+  function setPicked(id) { window.location.hash = id ? `library/${id}` : "library"; updatePicked(id); }
+  useEffect(() => {
+    const change = () => updatePicked(readPaperRoute());
+    window.addEventListener("hashchange", change);
+    return () => window.removeEventListener("hashchange", change);
+  }, []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -565,13 +575,13 @@ function Library({ papers, refresh, modelEnabled, onEvidence }) {
           ].filter(Boolean).join(" · ")}</small></span><ChevronRight size={16} />
         </button>) : <p className="muted">已导入的论文将显示在这里。</p>}
       </section>
-      {paper && <PaperReader key={paper.id} paper={paper} versions={family.versions} onVersion={setPicked}
+      {paper && <PaperReader key={paper.id} paper={paper} versions={family.versions} onVersion={setPicked} onClose={() => setPicked(null)}
         modelEnabled={modelEnabled} onEvidence={onEvidence} />}
     </div>
   </>;
 }
 
-function ReadingNotes({ paper }) {
+function ReadingNotes({ paper, onPage }) {
   const [note, setNote] = useState(null);
   const [saved, setSaved] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -579,61 +589,130 @@ function ReadingNotes({ paper }) {
   useEffect(() => {
     let active = true;
     api(`/papers/${paper.id}/notes`).then((data) => {
-      if (active) { setNote(data); setSaved(data); }
+      if (active) {
+        let draft = null;
+        try { draft = JSON.parse(localStorage.getItem(`pia-note-draft:${paper.id}`)); } catch { /* Use server copy if no valid draft. */ }
+        setNote(draft && typeof draft.text === "string" ? draft : data); setSaved(data);
+      }
     }).catch((e) => active && setError(e.message));
     return () => { active = false; };
   }, [paper.id]);
   const dirty = note && (note.text !== saved?.text || note.page !== saved?.page);
+  const latest = React.useRef(note);
+  latest.current = note;
+  function editNote(value) {
+    setNote(value); setError("");
+    try { localStorage.setItem(`pia-note-draft:${paper.id}`, JSON.stringify(value)); }
+    catch { setError("浏览器无法保存草稿，请点击保存笔记后再切换页面。"); }
+  }
+  useEffect(() => {
+    if (!dirty || busy || error) return;
+    const timer = setTimeout(() => save(), 700);
+    return () => clearTimeout(timer);
+  }, [note, saved, busy, error]);
   useEffect(() => {
     const warn = (event) => { event.preventDefault(); event.returnValue = ""; };
     if (dirty) window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
   async function save(event) {
-    event.preventDefault(); setBusy(true); setError("");
+    event?.preventDefault(); setBusy(true); setError("");
+    const snapshot = latest.current;
     try {
-      const data = await api(`/papers/${paper.id}/notes`, { ...send({ text: note.text, page: note.page }), method: "PUT" });
-      setSaved(data); setNote(data);
+      const data = await api(`/papers/${paper.id}/notes`, { ...send({ text: snapshot.text, page: snapshot.page }), method: "PUT" });
+      setSaved(data);
+      if (latest.current?.text === snapshot.text && latest.current?.page === snapshot.page) {
+        try { localStorage.removeItem(`pia-note-draft:${paper.id}`); } catch { /* Server copy is saved. */ }
+      }
     } catch (e) { setError(e.message); }
     finally { setBusy(false); }
   }
   return <section className="question">
     <h3>阅读笔记</h3>
-    <p className="muted small">笔记对应当前 PDF 版本，支持 Markdown 和 LaTeX。切换论文或版本前请先保存。</p>
+    <p className="muted small">笔记对应当前 PDF 版本，支持 Markdown 和 LaTeX。停止输入后自动保存；保存失败时可手动重试。</p>
     <ErrorText error={error} />
     {note && <form onSubmit={save}>
-      <fieldset disabled={busy} style={{ border: 0, padding: 0 }}>
+      <fieldset style={{ border: 0, padding: 0 }}>
         <label className="field">关联 PDF 页码（选填）<input type="number" min={1} max={paper.pages}
-          value={note.page ?? ""} onChange={(e) => setNote({ ...note, page: e.target.value ? Number(e.target.value) : null })} /></label>
-        <label className="field">笔记内容<textarea rows={8} maxLength={50000} value={note.text}
-          placeholder="记录方法、疑问和实验启发……" onChange={(e) => setNote({ ...note, text: e.target.value })} /></label>
-        <button className="button primary" disabled={!dirty} type="submit">{busy ? "保存中…" : "保存笔记"}</button>
+          value={note.page ?? ""} onChange={(e) => editNote({ ...note, page: e.target.value ? Number(e.target.value) : null })} /></label>
+        <label className="field" htmlFor={`reading-note-${paper.id}`}>笔记内容</label><textarea id={`reading-note-${paper.id}`} aria-label="笔记内容" rows={8} maxLength={50000} value={note.text}
+          placeholder="记录方法、疑问和实验启发……" onChange={(e) => editNote({ ...note, text: e.target.value })} />
+        <button className="button primary" disabled={!dirty || busy} type="submit">{busy ? "保存中…" : "保存笔记"}</button>
       </fieldset>
-      <p className="muted small" role="status">{dirty ? "有未保存的修改" : saved?.updated ? "笔记已保存" : "尚未记录笔记"}</p>
+      <p className="muted small" role="status">{busy ? "正在保存…" : dirty ? "等待保存…" : saved?.updated ? "笔记已保存" : "尚未记录笔记"}</p>
     </form>}
     {saved?.updated && <a className="button secondary" href={`/api/papers/${paper.id}/notes.md`} download>导出已保存笔记</a>}
-    {note?.page && <a className="button secondary" href={pdfUrl(paper.id, note.page)} {...external}>查看关联页</a>}
+    {note?.page && <button className="button secondary" onClick={() => onPage(note.page)}>查看关联页</button>}
   </section>;
 }
 
-function PaperReader({ paper, versions, onVersion, modelEnabled, onEvidence }) {
+function PaperReader({ paper, versions, onVersion, onClose, modelEnabled, onEvidence }) {
+  const [readerPage, setReaderPage] = useState(() => {
+    try { const value = Number(localStorage.getItem(`pia-reading-page:${paper.id}`)); return Math.max(1, Math.min(paper.pages, value || 1)); } catch { return 1; }
+  });
+  useEffect(() => { try { localStorage.setItem(`pia-reading-page:${paper.id}`, String(readerPage)); } catch { /* Reading remains available without storage. */ } }, [paper.id, readerPage]);
+  const [readerScale, setReaderScale] = useState("fit");
+  const [selection, setSelection] = useState(null);
+  const [sideVisible, setSideVisible] = useState(true);
+  const [annotations, setAnnotations] = useState([]);
+  const [annotationNote, setAnnotationNote] = useState("");
+  const [annotationBusy, setAnnotationBusy] = useState(false);
+  const [panel, setPanel] = useState("chat");
+  useEffect(() => {
+    let live = true;
+    api(`/papers/${paper.id}/annotations`).then(data => live && setAnnotations(data)).catch(e => live && setError(e.message));
+    return () => { live = false; };
+  }, [paper.id]);
+  useEffect(() => { setSelection(null); setAnnotationNote(""); }, [readerPage]);
+  async function mark(kind) {
+    if (!selection || annotationBusy) return;
+    setAnnotationBusy(true); setError("");
+    try {
+      const item = await api(`/papers/${paper.id}/annotations`, send({ ...selection, kind, note: annotationNote }));
+      setAnnotations(items => [...items, item]); setSelection(null); setAnnotationNote(""); setPanel("annotations");
+    } catch (e) { setError(e.message); }
+    finally { setAnnotationBusy(false); }
+  }
+  async function removeMark(id) {
+    try {
+      await api(`/papers/${paper.id}/annotations/${id}`, { method: "DELETE" });
+      setAnnotations(items => items.filter(item => item.id !== id));
+    } catch (e) { setError(e.message); }
+  }
+
   const [question, setQuestion] = useState("");
-  const [answer, setAnswer] = useState(null);
-  const [useModel, setUseModel] = useState(false);
+  const [turns, setTurns] = useState([]);
+  const [chatReady, setChatReady] = useState(false);
+  useEffect(() => {
+    let live = true;
+    api(`/papers/${paper.id}/chat`).then(data => { if (live) { setTurns(data); setChatReady(true); } }).catch(e => live && setError(e.message));
+    return () => { live = false; };
+  }, [paper.id]);
+  const [useModel, setUseModel] = useState(modelEnabled);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  async function ask(event) {
-    event.preventDefault();
-    setBusy(true); setError(""); setAnswer(null);
+  async function ask(event, action = "ask") {
+    event?.preventDefault();
+    if (busy || !chatReady) return;
+    const text = action === "translate" ? "请翻译选中的原文。" : action === "explain" ? "请解释选中的原文，帮助我理解。" : question;
+    setBusy(true); setError(""); setPanel("chat");
     try {
-      setAnswer(await api("/ask", send({ question, paper_ids: [paper.id], use_model: useModel })));
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setBusy(false);
-    }
+      const turn = await api(`/papers/${paper.id}/chat`, send({ question: text, use_model: useModel,
+        action, selection: selection ? { quote: selection.quote, page: selection.page } : null }));
+      setTurns(items => [...items, turn]); setQuestion("");
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
   }
-  return <section className="card reader">
+  return <section className={`card reader reader-fullscreen ${sideVisible ? "" : "reader-focus"}`}>
+    <div className="reader-toolbar"><button className="button secondary" onClick={onClose}>返回馆藏</button>
+      <button disabled={readerPage <= 1} onClick={() => setReaderPage(readerPage - 1)}>上一页</button>
+      <label className="reader-page-input"><input aria-label="页码" type="number" min={1} max={paper.pages} value={readerPage} onChange={e => { const value = Number(e.target.value); if (Number.isInteger(value) && value >= 1 && value <= paper.pages) setReaderPage(value); }} /> / {paper.pages}</label>
+      <button disabled={readerPage >= paper.pages} onClick={() => setReaderPage(readerPage + 1)}>下一页</button>
+      <select aria-label="阅读缩放" value={readerScale} onChange={e => setReaderScale(e.target.value === "fit" ? "fit" : Number(e.target.value))}><option value="fit">适应宽度</option>{[0.8, 1, 1.2, 1.5, 2].map(n => <option key={n} value={n}>{Math.round(n * 100)}%</option>)}</select>
+      <select aria-label="章节导航" value="" onChange={e => e.target.value && setReaderPage(Number(e.target.value))}><option value="">章节导航</option>{paper.sections.map((section, i) => <option key={i} value={section.page}>{section.title}</option>)}</select>
+      <button aria-pressed={!sideVisible} onClick={() => setSideVisible(!sideVisible)}>{sideVisible ? "专注阅读" : "显示助手"}</button>
+      {versions.length > 1 && <select aria-label="论文版本" value={paper.id} onChange={e => onVersion(e.target.value)}>{versions.map(v => <option key={v.id} value={v.id}>{v.arxiv_id || "PDF"} · {v.pages} 页</option>)}</select>}
+    </div>
     <h2>{paper.title}</h2><PaperMeta paper={paper} />
     {versions.length > 1 && <label className="field">全文版本
       <select value={paper.id} onChange={(event) => onVersion(event.target.value)}>
@@ -651,21 +730,40 @@ function PaperReader({ paper, versions, onVersion, modelEnabled, onEvidence }) {
         {section.title}<span>第 {section.page} 页</span>
       </a>)}</div>
     </details>}
-    <iframe className="paper-pdf" title={`论文全文：${paper.title}`} src={pdfUrl(paper.id)} />
-    <p className="muted small">若浏览器无法显示 PDF，可使用上方“阅读 PDF”打开。下方问答仅使用当前论文的原文证据。</p>
-    <ReadingNotes key={paper.id} paper={paper} />
+    <div className="reader-columns"><div className="reader-document"><React.Suspense fallback={<p>正在准备阅读器…</p>}><PdfSurface paperId={paper.id} page={readerPage} scale={readerScale} onSelection={setSelection} annotations={annotations}>
+      {selection?.page === readerPage && <div role="toolbar" aria-label="选区操作" className="selection-palette" style={{ left: `clamp(0px, ${selection.rects[0].x * 100}%, max(0px, 100% - 220px))`, top: `${selection.rects[0].y * 100}%` }} onMouseUp={event => event.stopPropagation()} onMouseDown={event => event.preventDefault()}>
+        <button disabled={annotationBusy} onClick={() => mark("underline")}>划线</button>
+        <button onClick={() => { setSideVisible(true); requestAnimationFrame(() => document.getElementById("selection-note")?.focus()); }}>记笔记</button>
+        <button disabled={!useModel || busy} title={useModel ? "翻译选区" : "请在模型设置中启用模型"} onClick={() => { setSideVisible(true); ask(null, "translate"); }}>翻译</button>
+        <button aria-label="关闭选区操作" onClick={() => setSelection(null)}>×</button>
+      </div>}
+    </PdfSurface></React.Suspense></div>
+    <aside className="reader-assistant">
+    <div className="reader-tabs">{[["chat", "AI 问答"], ["annotations", "批注"], ["notes", "笔记"]].map(([key, title]) => <button key={key} aria-pressed={panel === key} onClick={() => setPanel(key)}>{title}</button>)}</div>
+    {selection && <div className="reader-selection"><b>选中原文 · 第 {selection.page} 页</b><p>{selection.quote}</p>
+      <label>批注内容<textarea id="selection-note" value={annotationNote} onChange={e => setAnnotationNote(e.target.value)} rows={2} maxLength={20000} placeholder="记录你的理解或疑问（选填）" /></label>
+      <div className="selection-actions"><button disabled={annotationBusy} onClick={() => mark("highlight")}>高亮 / 保存笔记</button><button disabled={annotationBusy} onClick={() => mark("underline")}>划线</button>
+      <button disabled={!modelEnabled || !useModel || busy} onClick={() => ask(null, "translate")}>翻译</button><button disabled={!modelEnabled || !useModel || busy} onClick={() => ask(null, "explain")}>解释</button><button onClick={() => { setQuestion("这段话是什么意思？"); setPanel("chat"); }}>追问</button><button onClick={() => setSelection(null)}>取消</button></div></div>}
+    <div hidden={panel !== "notes"}><ReadingNotes key={paper.id} paper={paper} onPage={setReaderPage} /></div>
+    {panel === "annotations" && <div className="annotation-list">{!annotations.length && <p className="muted">选中原文后添加第一条批注。</p>}{annotations.map(item => <article key={item.id}>
+      <button onClick={() => setReaderPage(item.page)}>第 {item.page} 页 · 定位原文</button><blockquote>{item.quote}</blockquote>{item.note && <p>{item.note}</p>}<button onClick={() => removeMark(item.id)}>删除批注</button>
+    </article>)}</div>}
+    <div hidden={panel !== "chat"}>
+    {!modelEnabled && <p className="muted small">当前为原文检索。请到“模型设置”配置模型以使用解释、翻译和 AI 回答。</p>}
+    <div className="reading-conversation" aria-live="polite">{turns.map(turn => <article key={turn.id}>
+      <p className="chat-question">{turn.question}</p>
+      {turn.selection && <details><summary>所选原文 · 第 {turn.selection.page} 页</summary><blockquote>{turn.selection.quote}</blockquote></details>}
+      <p className="chat-answer">{turn.answer}</p>
+      {turn.references.filter(Boolean).map((ref, index) => <details key={index}><summary onClick={() => setReaderPage(ref.page)}>原文证据 · 第 {ref.page} 页</summary><blockquote>{ref.quote}</blockquote></details>)}
+    </article>)}</div>
     <form className="question" onSubmit={ask}>
       <label htmlFor="question">向这篇论文提问</label>
       <input id="question" value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="如 privacy budget allocation" minLength={2} maxLength={600} required />
       {modelEnabled && <label className="check-row"><input type="checkbox" checked={useModel} onChange={(e) => setUseModel(e.target.checked)} /> 使用模型回答</label>}
-      <button className="button primary" disabled={busy}>{busy ? <LoaderCircle className="spin" size={16} /> : <Search size={16} />} 查找证据</button>
+      <button className="button primary" disabled={busy || !chatReady}>{busy ? <LoaderCircle className="spin" size={16} /> : <Search size={16} />} {busy ? "正在回答…" : useModel ? "发送" : "查找证据"}</button>
     </form>
     <ErrorText error={error} />
-    {answer && <section className="qa" aria-live="polite"><p>{answer.answer}</p>
-      {answer.references.filter(Boolean).map((ref, index) => <blockquote key={index}>
-        {ref.quote}<br /><EvidenceLink reference={ref} onEvidence={onEvidence} />
-      </blockquote>)}
-    </section>}
+    </div></aside></div>
   </section>;
 }
 
@@ -768,15 +866,15 @@ function Discovery({ papers, refresh, scholarEnabled }) {
       </div>}
       {results?.done && results.items.length === 0 && <p className="muted">当前页没有匹配记录。</p>}
       {results && sortedPapers(results.items, order).map((paper) => {
-        const imported = paper.arxiv_id && papers.some((item) => item.arxiv_id?.split("v")[0] === paper.arxiv_id.split("v")[0]);
+        const imported = paper.arxiv_id && papers.find((item) => item.versions.some(version => version.arxiv_id?.split("v")[0] === paper.arxiv_id.split("v")[0]));
         return <article className="discovery-row" key={paper.relevance_rank}>
           <div><h3><CandidateTitle paper={paper} /></h3>
             <CandidateLinks paper={paper} /><p className="muted small">{paper.authors.slice(0, 6).join(" · ")}</p>
             <VenueRanks paper={paper} updates={rankingUpdates} />
           </div>
-          {paper.arxiv_id && <button className="button secondary" disabled={!!busy || imported} onClick={() => importPaper(paper)}>
+          {imported ? <a className="button secondary" href={`#library/${imported.id}`}>在馆藏中阅读</a> : paper.arxiv_id && <button className="button secondary" disabled={!!busy} onClick={() => importPaper(paper)}>
             {busy === paper.arxiv_id ? <LoaderCircle className="spin" size={15} /> : null}
-            {imported ? "已入库" : "导入 arXiv"}
+            {busy === paper.arxiv_id ? "正在入库…" : "导入 arXiv"}
           </button>}
         </article>;
       })}
@@ -790,7 +888,17 @@ function Discovery({ papers, refresh, scholarEnabled }) {
 }
 
 function App() {
-  const [view, setView] = useState("research");
+  const routeView = () => {
+    const name = window.location.hash.slice(1).split("/")[0];
+    return ["research", "library", "discover", "writing", "settings"].includes(name) ? name : "discover";
+  };
+  const [view, updateView] = useState(routeView);
+  const setView = (name) => { window.location.hash = name; updateView(name); };
+  useEffect(() => {
+    const change = () => updateView(routeView());
+    window.addEventListener("hashchange", change);
+    return () => window.removeEventListener("hashchange", change);
+  }, []);
   const [papers, setPapers] = useState([]);
   const [jobs, setJobs] = useState([]);
   const [modelEnabled, setModelEnabled] = useState(false);
@@ -812,7 +920,7 @@ function App() {
   }, []);
   useEffect(() => { refresh(); }, [refresh]);
   const navigation = [
-    ["research", "科研工作台", Compass], ["library", "论文馆藏", LibraryBig], ["discover", "文献发现", Search],
+    ["research", "科研工作台", Compass], ["library", "论文馆藏", LibraryBig], ["discover", "文献发现", Search], ["writing", "论文写作", BookOpen], ["settings", "模型设置", CircleHelp],
   ];
   return <div className="shell">
     <aside className="sidebar" inert={reference ? true : undefined}>
@@ -839,6 +947,8 @@ function App() {
         {view === "research" && <Research {...{ papers, jobs, refresh, modelEnabled, scholarEnabled, selected, setSelected }} onEvidence={setReference} />}
         {view === "library" && <Library {...{ papers, refresh, modelEnabled }} onEvidence={setReference} />}
         {view === "discover" && <Discovery {...{ papers, refresh, scholarEnabled }} />}
+        {view === "writing" && <Writing papers={papers} api={api} send={send} />}
+        {view === "settings" && <ModelSettings refresh={refresh} />}
       </main>
     </div>
     {reference && <EvidenceDrawer key={reference.id} reference={reference} close={close}

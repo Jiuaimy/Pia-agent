@@ -29,6 +29,34 @@ def initialize():
     with database() as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript("""
+            CREATE TABLE IF NOT EXISTS writing_projects (
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, paper_ids TEXT NOT NULL,
+                content TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
+                updated TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS writing_latex (
+                project_id TEXT PRIMARY KEY REFERENCES writing_projects(id),
+                content TEXT NOT NULL, revision INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS writing_revisions (
+                project_id TEXT NOT NULL REFERENCES writing_projects(id), revision INTEGER NOT NULL,
+                content TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY(project_id,revision)
+            );
+            CREATE TABLE IF NOT EXISTS reading_chats (
+                id INTEGER PRIMARY KEY,
+                paper_id TEXT NOT NULL REFERENCES papers(id),
+                question TEXT NOT NULL,
+                result TEXT NOT NULL,
+                created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX IF NOT EXISTS reading_chats_paper ON reading_chats(paper_id,id);
+            CREATE TABLE IF NOT EXISTS model_settings (
+                id INTEGER PRIMARY KEY CHECK(id=1),
+                base_url TEXT NOT NULL,
+                model TEXT NOT NULL,
+                secret TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS papers (
                 id TEXT PRIMARY KEY,
                 fingerprint TEXT UNIQUE NOT NULL,
@@ -49,6 +77,13 @@ def initialize():
                 page INTEGER,
                 updated TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             );
+            CREATE TABLE IF NOT EXISTS annotations (
+                id TEXT PRIMARY KEY,
+                paper_id TEXT NOT NULL REFERENCES papers(id),
+                data TEXT NOT NULL,
+                created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX IF NOT EXISTS annotations_paper ON annotations(paper_id);
             CREATE INDEX IF NOT EXISTS evidence_paper ON evidence(paper_id, page);
             CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(terms, tokenize='unicode61');
             CREATE TABLE IF NOT EXISTS jobs (

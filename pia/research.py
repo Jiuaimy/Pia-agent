@@ -10,6 +10,7 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
 from .easyscholar import attach_lookup
+from .models import configured
 
 from .library import evidence_record, import_preprint, paper_or_raise, retrieve, terms
 from .sources import ScholarUnavailable, discover_candidates, discovery_queries
@@ -73,23 +74,27 @@ class ModelAnalysis(BaseModel):
     claims: list[ModelClaim] = Field(max_length=6)
 
 
+class SelectionAnswer(BaseModel):
+    answer: str = Field(min_length=1, max_length=20000)
+
+
 class ModelAnswer(BaseModel):
     answer: str = Field(max_length=1200)
     references: list[ModelReference] = Field(max_length=5)
 
 
 def model_enabled():
-    return all(os.getenv(name, "").strip() for name in (
-        "PIA_MODEL_BASE_URL", "PIA_MODEL_API_KEY", "PIA_MODEL_NAME"
-    ))
+    config = configured()
+    return all(config[name].strip() for name in ("base_url", "api_key", "model"))
 
 
 def ask_model(schema, instruction, data):
+    config = configured()
     response = httpx.post(
-        os.environ["PIA_MODEL_BASE_URL"].rstrip("/") + "/chat/completions",
-        headers={"Authorization": f"Bearer {os.environ['PIA_MODEL_API_KEY']}"},
+        config["base_url"].rstrip("/") + "/chat/completions",
+        headers={"Authorization": f"Bearer {config['api_key']}"},
         json={
-            "model": os.environ["PIA_MODEL_NAME"],
+            "model": config["model"],
             "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": (
@@ -128,12 +133,43 @@ def checked_reference(evidence_id, quote, allowed):
     return {key: row[key] for key in ("id", "paper_id", "page", "section")} | {"quote": quote}
 
 
-def answer_question(question, paper_ids, use_model=False):
+def answer_question(question, paper_ids, use_model=False, history=None, selection=None, action="ask"):
     for paper_id in paper_ids:
         paper_or_raise(paper_id)
     matches = [english for chinese, english in READING_TERMS.items() if chinese in question]
-    query = " ".join([question, *matches])
+    query = " ".join([question, *matches, *((turn["question"] for turn in (history or [])[-2:]))])
     evidence = [row for paper_id in paper_ids for row in retrieve(query, paper_id, limit=3)]
+    if selection:
+        with database() as conn:
+            page_rows = [dict(row) for row in conn.execute(
+                "SELECT id,paper_id,page,section,text FROM evidence WHERE paper_id=? AND page=? ORDER BY id",
+                (paper_ids[0], selection["page"]))]
+        def compact(text):
+            return re.sub(r"\s+", "", text).casefold()
+        if compact(selection["quote"]) not in compact(" ".join(row["text"] for row in page_rows)):
+            raise ValueError("选区未能匹配当前页原文，请重新选择；公式或跨栏文字可改用整页提问。")
+        if use_model and action in {"translate", "explain"}:
+            selected_text = compact(selection["quote"])
+            page_text = "".join(compact(row["text"]) for row in page_rows)
+            start = page_text.index(selected_text)
+            end = start + len(selected_text)
+            offset = 0
+            references = []
+            for row in page_rows:
+                # Map normalized characters back to the exact original substrings.
+                positions = [i for i, char in enumerate(row["text"]) for _ in compact(char)]
+                left, right = max(start - offset, 0), min(end - offset, len(positions))
+                if left < right:
+                    ref = {key: row[key] for key in ("id", "paper_id", "section", "page")}
+                    ref["quote"] = row["text"][positions[left]:positions[right-1]+1]
+                    references.append(ref)
+                offset += len(positions)
+            task = "忠实翻译 selection.quote 为中文，保留数学符号。" if action == "translate" else "用中文解释选区，回答用户的问题。"
+            result = ask_model(SelectionAnswer, task + "将完整结果放入 answer 字段。",
+                               {"question": question, "task": task, "selection": selection,
+                                "history": history or [], "evidence": references})
+            return {"mode": "model", "answer": result.answer, "references": references}
+        evidence = list({row["id"]: row for row in [*evidence, *page_rows]}.values())
     allowed = {row["id"] for row in evidence}
     if not evidence:
         return {"mode": "insufficient", "answer": "馆藏全文中未检索到相关段落。可以改用论文中的术语重新提问。", "references": []}
@@ -142,7 +178,9 @@ def answer_question(question, paper_ids, use_model=False):
             ModelAnswer,
             "仅依据提供的段落回答。每条支持证据给出段落 id 和连续原文 quote。"
             "逐字复制 quote，避免省略号或改写。若证据不足，返回空 references。",
-            {"question": question, "evidence": evidence},
+            {"question": question, "evidence": evidence, "history": history or [], "selection": selection,
+             "task": "将选区忠实翻译成中文，保留公式，不扩写。" if action == "translate" else
+                     "解释选区的概念和推导，区分原文与解释。" if action == "explain" else "回答问题并结合前文消解追问。"},
         )
         references = [checked_reference(ref.id, ref.quote, allowed) for ref in answer.references]
         if answer.answer and references and all(references):

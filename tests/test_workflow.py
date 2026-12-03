@@ -544,3 +544,91 @@ def test_reading_notes_persist_validate_pages_and_export(tmp_path, monkeypatch):
         assert client.get('/api/papers/' + '0' * 32 + '/notes').status_code == 404
         assert client.put(url, json={"text": "", "page": None}).status_code == 200
         assert client.get(url).json()["text"] == ""
+
+
+def test_annotations_are_version_scoped_and_validate_geometry(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "DATA", tmp_path)
+    with TestClient(app.app, base_url="http://127.0.0.1") as client:
+        first = library.insert_paper(make_pdf("Annotated study"), "one.pdf")
+        other = library.insert_paper(make_pdf("Other version"), "two.pdf")
+        url = f"/api/papers/{first['id']}/annotations"
+        payload = {"page": 1, "quote": "local differential privacy", "note": "理解隐私保证",
+                   "rects": [{"x": 0.1, "y": 0.2, "width": 0.3, "height": 0.02}]}
+        response = client.post(url, json=payload)
+        assert response.status_code == 200
+        item = response.json()
+        assert client.get(url).json() == [item]
+        assert client.get(f"/api/papers/{other['id']}/annotations").json() == []
+        assert client.post(url, json={**payload, "page": 3}).status_code == 422
+        assert client.post(url, json={**payload, "rects": [{"x": 0.9, "y": 0.2, "width": 0.3, "height": 0.1}]}).status_code == 422
+        assert client.delete(f"/api/papers/{other['id']}/annotations/{item['id']}").status_code == 404
+        assert len(client.get(url).json()) == 1
+        assert client.delete(f"{url}/{item['id']}").status_code == 200
+        assert client.get(url).json() == []
+
+
+def test_model_settings_encrypt_secret_and_prevent_reuse_on_new_host(tmp_path, monkeypatch):
+    from pia import models
+    monkeypatch.setattr(store, "DATA", tmp_path)
+    monkeypatch.delenv("PIA_MODEL_API_KEY", raising=False)
+    with TestClient(app.app, base_url="http://127.0.0.1") as client:
+        body = {"base_url": "https://models.example/v1", "model": "research-model", "api_key": "fake-test-secret"}
+        result = client.put('/api/settings/model', json=body)
+        assert result.status_code == 200 and result.json()['has_key']
+        assert 'fake-test-secret' not in result.text
+        assert 'fake-test-secret' not in client.get('/api/settings/model').text
+        with store.database() as conn:
+            stored = conn.execute('SELECT secret FROM model_settings').fetchone()['secret']
+        assert 'fake-test-secret' not in stored
+        assert models.configured()['api_key'] == 'fake-test-secret'
+        assert client.get('/api/status').json()['model_enabled']
+        assert client.put('/api/settings/model', json={**body, 'model': 'next', 'api_key': ''}).status_code == 200
+        assert models.configured()['api_key'] == 'fake-test-secret'
+        assert client.put('/api/settings/model', json={**body, 'base_url': 'https://other.example/v1', 'api_key': ''}).status_code == 422
+        assert client.put('/api/settings/model', json={**body, 'base_url': 'http://remote.example/v1'}).status_code == 422
+        assert models.configured()['base_url'] == body['base_url']
+
+
+def test_reading_chat_persists_history_and_checks_selection(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "DATA", tmp_path)
+    with TestClient(app.app, base_url="http://127.0.0.1") as client:
+        paper = library.insert_paper(make_pdf("Chat paper"), "chat.pdf")
+        url = f"/api/papers/{paper['id']}/chat"
+        first = client.post(url, json={"question": "local differential privacy"})
+        assert first.status_code == 200 and first.json()['references']
+        assert len(client.get(url).json()) == 1
+        invalid = client.post(url, json={"question": "解释原文", "selection": {"page": 1, "quote": "This text is absent from this paper"}})
+        assert invalid.status_code == 422
+        assert len(client.get(url).json()) == 1
+        assert client.post(url, json={"question": "翻译原文", "action": "translate"}).status_code == 422
+        monkeypatch.setattr(app, "model_enabled", lambda: True)
+        captured = []
+        def model(schema, instruction, data):
+            captured.append(data)
+            return schema(answer="这里解释局部差分隐私。")
+        monkeypatch.setattr(research, "ask_model", model)
+        translated = client.post(url, json={"question": "请翻译原文", "action": "translate", "use_model": True,
+            "selection": {"page": 1, "quote": "We study local differential privacy for trajectory synthesis."}})
+        assert translated.status_code == 200 and translated.json()['mode'] == 'model'
+        assert captured[0]['history'][0]['question'] == 'local differential privacy'
+        assert translated.json()['references'][0]['quote'] == captured[0]['selection']['quote']
+        assert captured[0]['selection']['page'] == 1
+        assert '翻译' in captured[0]['task']
+        assert len(client.get(url).json()) == 2
+
+
+def test_writing_projects_collect_notes_and_prevent_lost_updates(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "DATA", tmp_path)
+    with TestClient(app.app, base_url="http://127.0.0.1") as client:
+        paper = library.insert_paper(make_pdf("Writing source"), "source.pdf")
+        client.put(f"/api/papers/{paper['id']}/notes", json={"text": "研究动机材料", "page": 1})
+        response = client.post('/api/writing', json={"title": "Trajectory study", "paper_ids": [paper['id']]})
+        assert response.status_code == 200
+        project = response.json()
+        assert project['sources'][0]['note']['text'] == '研究动机材料'
+        url = '/api/writing/' + project['id']
+        assert client.put(url, json={"content": "# My draft", "revision": 0}).json()['revision'] == 1
+        assert client.put(url, json={"content": "stale", "revision": 0}).status_code == 409
+        assert client.get(url).json()['content'] == '# My draft'
+        assert client.get(url+'/revisions/0').json()['content'] == project['content']
+        assert len(client.get(url+'/revisions').json()) == 2

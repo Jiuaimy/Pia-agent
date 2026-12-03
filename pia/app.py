@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import easyscholar
+from . import easyscholar, models, writing
 from .discovery import stream_discovery
 from .library import evidence_record, import_preprint, insert_paper
 from .publications import verify_publications
@@ -55,6 +55,18 @@ class Question(BaseModel):
     use_model: bool = False
 
 
+class ReadingSelection(BaseModel):
+    quote: str = Field(min_length=1, max_length=12000)
+    page: int = Field(ge=1)
+
+
+class ReadingQuestion(BaseModel):
+    question: Title
+    use_model: bool = False
+    selection: ReadingSelection | None = None
+    action: Literal["ask", "translate", "explain"] = "ask"
+
+
 class CandidateIdentity(BaseModel):
     title: Title
     authors: list[Annotated[str, StringConstraints(max_length=300)]] = Field(default_factory=list, max_length=150)
@@ -63,6 +75,27 @@ class CandidateIdentity(BaseModel):
 class ReadingNote(BaseModel):
     text: str = Field(max_length=50000)
     page: int | None = Field(default=None, ge=1)
+
+
+class SelectionRect(BaseModel):
+    x: float = Field(ge=0, le=1, allow_inf_nan=False)
+    y: float = Field(ge=0, le=1, allow_inf_nan=False)
+    width: float = Field(gt=0, le=1, allow_inf_nan=False)
+    height: float = Field(gt=0, le=1, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def bounds(self):
+        if self.x + self.width > 1.001 or self.y + self.height > 1.001:
+            raise ValueError("批注超出页面边界。")
+        return self
+
+
+class Annotation(BaseModel):
+    page: int = Field(ge=1)
+    quote: str = Field(min_length=1, max_length=20000)
+    rects: list[SelectionRect] = Field(min_length=1, max_length=500)
+    note: str = Field(default="", max_length=20000)
+    kind: Literal["highlight", "underline"] = "highlight"
 
 
 
@@ -74,6 +107,7 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="Paper Intelligence Agent", lifespan=lifespan)
+app.include_router(writing.router)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"])
 
 
@@ -116,9 +150,83 @@ def status():
     }
 
 
+@app.get("/api/settings/model")
+def model_settings():
+    return models.public_settings()
+
+
+@app.put("/api/settings/model")
+def save_model_settings(settings: models.ModelSettings):
+    return models.save(settings)
+
+
+@app.post("/api/settings/model/test")
+def test_model_settings(settings: models.ModelSettings):
+    return models.test_connection(settings)
+
+
 @app.get("/api/papers")
 def papers():
     return list_papers()
+
+
+@app.get("/api/papers/{paper_id}/chat")
+def reading_chat(paper_id: PaperId):
+    if not get_paper(paper_id):
+        raise HTTPException(404, "论文不存在。")
+    with database() as conn:
+        rows = conn.execute("SELECT id,question,result,created FROM reading_chats WHERE paper_id=? ORDER BY id DESC LIMIT 100", (paper_id,)).fetchall()
+    return [{"id": row["id"], "question": row["question"], "created": row["created"], **json.loads(row["result"])} for row in reversed(rows)]
+
+
+@app.post("/api/papers/{paper_id}/chat")
+def reading_ask(paper_id: PaperId, request: ReadingQuestion):
+    check_selection([paper_id], request.use_model)
+    if request.action != "ask" and (not request.use_model or not request.selection):
+        raise HTTPException(422, "翻译和解释需要选中原文，并启用已配置的模型。")
+    history = [{"question": turn["question"], "answer": turn["answer"]} for turn in reading_chat(paper_id)[-6:]]
+    result = answer_question(request.question, [paper_id], request.use_model, history,
+                            request.selection.model_dump() if request.selection else None, request.action)
+    result["selection"] = request.selection.model_dump() if request.selection else None
+    result["action"] = request.action
+    with database() as conn:
+        cursor = conn.execute("INSERT INTO reading_chats(paper_id,question,result) VALUES (?,?,?)",
+                              (paper_id, request.question, json.dumps(result, ensure_ascii=False)))
+        identifier = cursor.lastrowid
+    return {"id": identifier, "question": request.question, **result}
+
+
+@app.get("/api/papers/{paper_id}/annotations")
+def annotations(paper_id: PaperId):
+    if not get_paper(paper_id):
+        raise HTTPException(404, "论文不存在。")
+    with database() as conn:
+        return [{"id": row["id"], **json.loads(row["data"])} for row in conn.execute(
+            "SELECT id, data FROM annotations WHERE paper_id=? ORDER BY rowid", (paper_id,))]
+
+
+@app.post("/api/papers/{paper_id}/annotations")
+def add_annotation(paper_id: PaperId, annotation: Annotation):
+    paper = get_paper(paper_id)
+    if not paper:
+        raise HTTPException(404, "论文不存在。")
+    if annotation.page > paper["pages"]:
+        raise HTTPException(422, "批注页码超出 PDF 页数。")
+    identifier = uuid4().hex
+    data = annotation.model_dump()
+    with database() as conn:
+        conn.execute("INSERT INTO annotations(id,paper_id,data) VALUES (?,?,?)",
+                     (identifier, paper_id, json.dumps(data, ensure_ascii=False)))
+    return {"id": identifier, **data}
+
+
+@app.delete("/api/papers/{paper_id}/annotations/{annotation_id}")
+def delete_annotation(paper_id: PaperId, annotation_id: PaperId):
+    with database() as conn:
+        deleted = conn.execute("DELETE FROM annotations WHERE id=? AND paper_id=?", (annotation_id, paper_id))
+        if not deleted.rowcount:
+            raise HTTPException(404, "批注不存在。")
+    return {"deleted": True}
 
 
 @app.get("/api/papers/{paper_id}/notes")
